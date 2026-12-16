@@ -13,4 +13,13 @@ function describeError(err) {
   return String(err);
 }
 
-module.exports = { describeError };
+class ApiError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+module.exports = { describeError, ApiError };
