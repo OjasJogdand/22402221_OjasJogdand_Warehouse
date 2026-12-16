@@ -6,22 +6,28 @@ This is a living decision log. The status summary is updated as implementation a
 
 ## What works
 
-- Local backend foundation: Express app, JSON parsing/errors, PostgreSQL connection pool, startup database check, and graceful shutdown.
-- Database bootstrap through `npm run db:setup`: four tables, check constraints, indexes, append-only ledger triggers, and seeded bins `A-12` and `B-05`. Re-running the script is safe and does not duplicate data.
-- `GET /health` returns `200` when `SELECT 1` succeeds and `503` when PostgreSQL is unavailable. Recovery to `200` after PostgreSQL restarts was verified.
+- All six required inventory endpoints plus `GET /health`: Receive, Pick, Move, bin snapshot, bin ledger, and SSE inventory stream.
+- Write path correctness: PostgreSQL row locks in sorted bin order, non-negative stock, Product + Batch checks, atomic source/destination Move updates, and append-only ledger entries.
+- Idempotency through the `transaction_id` primary key: exact stored-response replay for sequential and concurrent duplicates, `409` on same ID with changed business fields, and no double stock change.
+- Offline conflict handling: stale Picks are rejected, recorded, and permanently replayed as rejections without negative stock or backdating.
+- Read endpoints: unlocked primary-key bin snapshot and sequence-ordered ledger for a bin, including rejected moves where the bin was source or destination.
+- SSE relay: committed successful ledger entries are pushed in sequence order roughly every 250 ms; rejected attempts emit no stock-change events; slow clients are disconnected.
+- Database bootstrap and health check as described in ADR-010 and ADR-011.
+- Fifteen PostgreSQL integration tests pass, covering happy paths, concurrent Picks (including 25 Picks competing for 10 units), concurrent duplicate requests, batch races, failed and opposite-direction Moves, offline retries, validation, unknown bins, and SSE delivery/suppression.
 - Git repository, remote on GitHub, and the automatic `PROMPTS.md` commit/push watcher are working.
-- Planning and setup documentation: `DESIGN.md`, `ASSUMPTIONS.md`, and `README.md`.
 
 ## What partly works
 
-- The backend foundation is working, but inventory operations are not implemented yet. The schema is ready for them; the inventory endpoints and stream described in `DESIGN.md` remain design only.
+- SSE is a best-effort live feed with no replay buffer. A new connection may receive a recently committed event that the poller had not yet processed, and a disconnected client can miss events; clients must apply by `seq` and re-fetch snapshots. This is documented in README.
+- Correctness and concurrency are tested, but the peak-load target of 100-200 transactions/second with p95 latency measurements has not been benchmarked yet.
 
 ## What I did not do
 
-- No inventory APIs (`receive`, `pick`, `move`, bin snapshot, transaction history) or SSE stream yet.
-- No inventory concurrency harness, idempotency integration tests, or latency measurements yet.
+- No UI, authentication/login, operator verification, hierarchy CRUD, or bin-management endpoints.
+- No pagination or retention policy for ledger history, and no expiry for idempotency records.
+- No durable event queue/replay for SSE and no Redis or message broker.
+- No formal load/latency benchmark or cloud/Kubernetes deployment.
 - No Dockerfile or Compose file; Docker is deliberately excluded.
-- Deliberately out of scope: production UI, authentication/login, hierarchy CRUD, complete WMS features, cloud/Kubernetes deployment, and durable stream delivery.
 
 ## ADR records
 
@@ -113,7 +119,32 @@ This is a living decision log. The status summary is updated as implementation a
 - **Why:** Credentials stay out of Git, environment variables set by the shell or test runner override `.env`, and missing or invalid settings fail immediately with a clear message. The health check reflects current database availability instead of only process liveness.
 - **Revisit if:** The service moves to a managed secret store or needs environment-specific validation beyond the local setup.
 
+### ADR-012: Lock rows, plan the change in application code, then update in one transaction
+
+- **Status:** Accepted
+- **Decision:** For each valid write, claim the idempotency key, lock all affected `bin_stock` rows in sorted bin order with `SELECT ... FOR UPDATE`, evaluate the operation against those locked rows, and then issue the stock updates and ledger insert in the same transaction. A source that reaches zero has its Product + Batch cleared. A Move with identical source and destination bins is rejected as a `422` validation error before consuming a transaction ID.
+- **Alternatives:** Conditional `UPDATE ... WHERE quantity >= requested` statements alone; serializable isolation with retries; computing balances in JavaScript without locking.
+- **Why:** The row locks make the stock check and update one critical section for each bin, including empty destinations, and sorted order prevents opposite-direction Move deadlocks. The rules for clearing identity when a bin empties are easier to express once the row is locked. The check constraint remains a final backstop. Same-bin Move is structurally invalid rather than a stock-state conflict, so it is handled as validation and has no ledger representation.
+- **Revisit if:** Hot-bin lock contention fails the latency target; conditional updates or reservation techniques could then be evaluated without weakening the invariants.
+
+### ADR-013: SSE relay with 250 ms ledger polling and bounded per-client queues
+
+- **Status:** Accepted
+- **Decision:** Run a per-process relay that queries `ledger_entries` in sequence order every 250 ms, advances past rejected rows without publishing them, and publishes `inventory.updated` events for `APPLIED` rows. Include the stored `balances_after` and `seq` as the SSE event ID. Use bounded in-memory queues, disconnect slow clients, send keep-alive comments, and require reconnecting clients to refetch snapshots.
+- **Alternatives:** PostgreSQL `LISTEN/NOTIFY`; WebSockets; Redis pub/sub; per-client polling; notifying clients inside the write transaction.
+- **Why:** The target is under one second, and polling an indexed append-only ledger at 250 ms is simple, survives process restarts, and never locks `bin_stock`. Storing the post-transaction balances in the ledger gives the relay the exact state for each event. Bounded queues ensure a slow supervisor connection cannot delay writers or grow memory without limit. A newly connected client may see a recent committed event, which is safe when events are applied by sequence number.
+- **Revisit if:** Event latency requirements tighten or polling load becomes significant; then transactional `LISTEN/NOTIFY` or a dedicated outbox change feed could replace the poller.
+
+### ADR-014: Stable HTTP response shapes and explicit error contracts
+
+- **Status:** Accepted
+- **Decision:** Use `200` for `APPLIED` responses and stored replays, `409` for recorded business rejections, `422` for validation failures, `404` for unknown bins, and `500`/`503` for infrastructure failures. Store the exact response JSON and HTTP status in `idempotency` and return them unchanged on retry. Name the balance map `balances_after` (keyed by bin ID). `GET /inventory/{bin}` returns the snapshot object; `GET /transactions/{bin}` returns `{ bin_id, transactions }` in ascending sequence order. Optional `operation` must match the route; `order_id` and `client_ts` are optional.
+- **Alternatives:** Recompute responses from current stock on retry; use `201` for first writes and `200` for replay; return only `204 No Content`; return a bare array from the transaction-history endpoint.
+- **Why:** Deterministic replay is an explicit requirement, so the acknowledgment cannot depend on later stock changes. Separating stored business rejections (`409`) from malformed requests (`422`) makes retries predictable and keeps ledger history meaningful. Self-describing GET responses are easier to consume and document.
+- **Revisit if:** An external API specification requires different status codes or envelopes; the stored response mechanism can accommodate it, but existing stored records would need compatibility handling.
+
 ## Where the AI was wrong and how I caught it
 
+- **New SSE connection received an older committed event.** The first AI-written SSE test assumed that opening the stream and then mutating stock would make the mutation's event the first event received. The test failed with event ID `33` instead of `35`: the 250 ms poller had not yet processed the setup Receive committed just before the connection, so it delivered that committed event to the new client. This is acceptable at-least-recent delivery because events are ordered by ledger `seq` and clients can refetch snapshots. I changed the test to open the stream before generating events, documented the behavior, and kept strict event-ID assertions.
 - **Blank database error messages.** The first AI-written startup error handler printed `err.message`. When tested against a closed local port, it produced `Unable to connect to PostgreSQL:` with no reason. The `pg` driver wraps connection refusal in an `AggregateError` whose own message is empty and whose useful messages are in `err.errors`. I added `src/errors.js` (`describeError`) and used it in server startup, the health handler, and `db:setup`; retesting showed `connect ECONNREFUSED ::1:...; connect ECONNREFUSED 127.0.0.1:...`. This was caught by deliberately testing a failed database connection rather than testing only the happy path.
 - **Planning assumption changed by the user.** The initial planning documents assumed Docker Compose, but the user explicitly required a locally installed PostgreSQL without Docker before implementation. This was a requirement change rather than a technical defect and is recorded in ADR-009.

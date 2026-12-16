@@ -34,7 +34,7 @@ Write requests contain `transaction_id`, `product_id`, `batch_id`, positive inte
 | `GET /transactions/{bin}` | Full ledger where the bin is source or destination, ascending by sequence, including rejections |
 | `GET /stream/inventory` | SSE `inventory.updated` events for committed stock changes only |
 
-A replay returns the original HTTP status and JSON body verbatim. Business rejections use `409` with a stable code such as `INSUFFICIENT_STOCK`, `BATCH_MISMATCH`, or `IDEMPOTENCY_KEY_REUSED`. Invalid input is `422`; an unknown bin is `404`; unexpected failures are `5xx` and store no business outcome.
+A replay returns the original HTTP status and JSON body verbatim. Business rejections use `409` with a stable code such as `INSUFFICIENT_STOCK`, `BATCH_MISMATCH`, `DESTINATION_BATCH_MISMATCH`, or `IDEMPOTENCY_KEY_REUSED`. Invalid input (including a Move whose source and destination are the same) is `422`; an unknown bin is `404`; unexpected failures are `5xx` and store no business outcome. Responses use `balances_after` as an object keyed by bin ID.
 
 ## 5. Write transaction protocol
 

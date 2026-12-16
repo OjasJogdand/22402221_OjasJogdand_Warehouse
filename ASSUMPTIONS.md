@@ -34,7 +34,7 @@ The brief intentionally leaves several details open. These are the assumptions u
 
 14. **Malformed attempts and unknown bins are not ledger entries.** Requests with invalid/missing fields (`422`) or unknown bin identifiers (`404`) cannot be tied to a valid warehouse transaction and are not stored in the ledger. Infrastructure failures (`5xx`) roll back and are not stored either, so a retry may succeed.
 
-15. **A Move to the same bin is invalid.** `from_bin` and `to_bin` must differ; the request is rejected as a `409` business conflict rather than treated as a no-op.
+15. **A Move to the same bin is invalid.** `from_bin` and `to_bin` must differ; the request is rejected as a `422` validation error without consuming a transaction ID or creating a ledger entry, rather than treated as a no-op.
 
 ## Offline behavior
 
