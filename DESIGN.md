@@ -8,7 +8,7 @@ The invariants are: stock never goes negative; a bin never mixes Product + Batch
 
 ## 2. Architecture
 
-A single Node.js service uses Express, the `pg` driver, and raw SQL. PostgreSQL is the only source of truth and runs with the API under Docker Compose with a persistent volume.
+A single Node.js service uses Express, the `pg` driver, and raw SQL. PostgreSQL is the only source of truth and runs as a locally installed service configured through environment variables. No container runtime is required.
 
 The service is split into four small responsibilities: HTTP routes and validation; one shared inventory transaction service; database schema, constraints, and seed data; and an SSE relay. Raw SQL keeps locking and conflict rules explicit. There is no ORM, cache, queue, or second database.
 

@@ -6,25 +6,29 @@ This is a living decision log. The status summary is updated as implementation a
 
 ## What works
 
+- Local backend foundation: Express app, JSON parsing/errors, PostgreSQL connection pool, startup database check, and graceful shutdown.
+- Database bootstrap through `npm run db:setup`: four tables, check constraints, indexes, append-only ledger triggers, and seeded bins `A-12` and `B-05`. Re-running the script is safe and does not duplicate data.
+- `GET /health` returns `200` when `SELECT 1` succeeds and `503` when PostgreSQL is unavailable. Recovery to `200` after PostgreSQL restarts was verified.
 - Git repository, remote on GitHub, and the automatic `PROMPTS.md` commit/push watcher are working.
-- Prompt history is appended chronologically and pushed automatically.
-- The planning baseline is defined in `DESIGN.md` and `ASSUMPTIONS.md`.
+- Planning and setup documentation: `DESIGN.md`, `ASSUMPTIONS.md`, and `README.md`.
 
 ## What partly works
 
-- Nothing application-related yet. The schema, API, and stream described in `DESIGN.md` are designed but not implemented at this commit.
+- The backend foundation is working, but inventory operations are not implemented yet. The schema is ready for them; the inventory endpoints and stream described in `DESIGN.md` remain design only.
 
 ## What I did not do
 
-- No application code, database migrations, tests, concurrency harness, or latency measurements have been added yet.
+- No inventory APIs (`receive`, `pick`, `move`, bin snapshot, transaction history) or SSE stream yet.
+- No inventory concurrency harness, idempotency integration tests, or latency measurements yet.
+- No Dockerfile or Compose file; Docker is deliberately excluded.
 - Deliberately out of scope: production UI, authentication/login, hierarchy CRUD, complete WMS features, cloud/Kubernetes deployment, and durable stream delivery.
 
 ## ADR records
 
 ### ADR-001: Single Node.js/Express service with PostgreSQL and raw SQL
 
-- **Status:** Accepted
-- **Decision:** Build one Express service using Node.js, `pg`, and PostgreSQL. Use raw parameterized SQL and a small modular structure: HTTP routes, one shared inventory transaction service, database setup, and a stream relay. Run the API and database with Docker Compose and a persistent database volume.
+- **Status:** Accepted; containerization part superseded by ADR-009
+- **Decision:** Build one Express service using Node.js, `pg`, and PostgreSQL. Use raw parameterized SQL and a small modular structure: HTTP routes, one shared inventory transaction service, database setup, and a stream relay. Run the API with Node.js against a locally installed PostgreSQL service.
 - **Alternatives:** FastAPI/Python; ORM-based data access; separate services for inventory, audit, and streaming; SQLite; Redis-backed coordination.
 - **Why:** PostgreSQL supplies durable ACID transactions, row locks, unique keys, and check constraints needed for the core invariants. One service and one datastore leave more of the 90 minutes for correctness and tests. Raw SQL keeps conflict handling and lock order visible. SQLite's single-writer behavior is a poor fit for concurrent writes; extra infrastructure adds failure modes without helping the required guarantees.
 - **Revisit if:** The service must scale horizontally beyond what short PostgreSQL transactions and per-process SSE relays handle, or the selected runtime becomes a delivery risk during implementation.
@@ -85,6 +89,31 @@ This is a living decision log. The status summary is updated as implementation a
 - **Why:** The brief explicitly excludes those features and gives a 90-minute limit. Correct concurrency, atomic moves, idempotency, and batch isolation are the highest-value risks; extra surface area would reduce time for those and for testing.
 - **Revisit if:** The assessment is extended beyond 90 minutes or the brief changes to require management APIs or a UI.
 
+### ADR-009: Run PostgreSQL locally without Docker
+
+- **Status:** Accepted; supersedes the containerization part of ADR-001
+- **Decision:** Use the PostgreSQL server installed on the development machine and start the API directly with Node.js. Configure the connection through `.env` using standard `PG*` variables. Commit `.env.example`, ignore `.env`, and provide a separate `npm run db:setup` command. Do not add a Dockerfile or Compose file.
+- **Alternatives:** Docker Compose for PostgreSQL and API; a container for PostgreSQL only; an embedded database such as SQLite.
+- **Why:** The user runs PostgreSQL locally and explicitly excluded Docker. The brief also makes Docker optional. Direct local processes remove image, port-mapping, and volume setup while preserving the PostgreSQL locking, constraints, and transactional behavior the design depends on.
+- **Revisit if:** Reproducible isolated environments are needed across machines or the project is deployed to an environment that expects containers. The schema and application code are independent of that packaging choice.
+
+### ADR-010: Bootstrap the schema with one idempotent SQL file
+
+- **Status:** Accepted
+- **Decision:** Keep the complete initial schema in `db/schema.sql`, executed inside a transaction by `scripts/db-setup.js`. Use `IF NOT EXISTS` for tables and indexes, recreate named triggers safely, and seed bins with `ON CONFLICT DO NOTHING`. Require the empty database itself to be created separately with `psql`.
+- **Alternatives:** A migration framework such as `node-pg-migrate`; ORM-generated migrations; executing DDL automatically on every server start; numbering the initial schema as managed migration files.
+- **Why:** There are only four stable tables and a 90-minute time limit. One readable, re-runnable file avoids another dependency and can be inspected in one place. Running it in a transaction prevents a partially created schema on error, and the setup command was verified twice against the same database without duplicate seed rows.
+- **Revisit if:** Schema changes must be applied incrementally to databases that already hold data. At that point introduce ordered, versioned migrations and stop editing the historical schema in place.
+
+### ADR-011: Load `.env` locally and fail fast on unusable configuration
+
+- **Status:** Accepted
+- **Decision:** Load the project-root `.env` with `dotenv`, validate `PORT` and `PGPORT` ranges, require `PGDATABASE` and `PGUSER`, and pass standard `PG*` values to both the server pool and setup script. Check the database connection before listening, and have `/health` retry `SELECT 1` for each request so an already-running server reports `503` if the database later fails.
+- **Alternatives:** Hard-code local credentials; rely only on shell environment variables; let the server start even when the database is unreachable; use a third-party configuration framework.
+- **Why:** Credentials stay out of Git, environment variables set by the shell or test runner override `.env`, and missing or invalid settings fail immediately with a clear message. The health check reflects current database availability instead of only process liveness.
+- **Revisit if:** The service moves to a managed secret store or needs environment-specific validation beyond the local setup.
+
 ## Where the AI was wrong and how I caught it
 
-No corrections recorded yet. This section will be updated with real examples only when an AI suggestion is caught conflicting with the brief, the schema constraints, or observed test behaviour.
+- **Blank database error messages.** The first AI-written startup error handler printed `err.message`. When tested against a closed local port, it produced `Unable to connect to PostgreSQL:` with no reason. The `pg` driver wraps connection refusal in an `AggregateError` whose own message is empty and whose useful messages are in `err.errors`. I added `src/errors.js` (`describeError`) and used it in server startup, the health handler, and `db:setup`; retesting showed `connect ECONNREFUSED ::1:...; connect ECONNREFUSED 127.0.0.1:...`. This was caught by deliberately testing a failed database connection rather than testing only the happy path.
+- **Planning assumption changed by the user.** The initial planning documents assumed Docker Compose, but the user explicitly required a locally installed PostgreSQL without Docker before implementation. This was a requirement change rather than a technical defect and is recorded in ADR-009.

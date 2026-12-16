@@ -54,4 +54,4 @@ The brief intentionally leaves several details open. These are the assumptions u
 
 22. **Authentication is out of scope.** As stated in the brief, there is no login. `operator_id` is recorded as supplied; the service does not verify identity or permissions.
 
-23. **The deployment target is local and persistent.** Docker Compose runs PostgreSQL with a named volume and the API. No cloud deployment, high-availability failover, Kubernetes, or horizontal scaling configuration is required. Timestamps are stored with timezone in UTC and serialized as ISO 8601.
+23. **The deployment target is local and persistent.** PostgreSQL runs as a locally installed service on the developer's machine, and the API is started with Node.js; Docker is not required. No cloud deployment, high-availability failover, Kubernetes, or horizontal scaling configuration is required. Timestamps are stored with timezone in UTC and serialized as ISO 8601.
