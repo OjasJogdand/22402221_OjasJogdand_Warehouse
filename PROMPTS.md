@@ -49,3 +49,18 @@ Create a PROMPTS.md file in the project root if it doesn't already exist.
 From now on, whenever I send you a prompt, append its exact text to this file in chronological order, with a prompt number and a short description.
 Also add the last 2 prompts that I have shared you in the prompts.md file
 ````
+
+## Prompt 4 — Automate committing and pushing the prompt log
+
+Description: Requested a Windows-compatible watcher that commits and pushes only `PROMPTS.md` after a 2-second quiet period, avoids duplicate commits, preserves chronological prompt entries, respects the existing Git setup, avoids unrelated changes, and is tested.
+
+````text
+Set up automatic committing and pushing of my `PROMPTS.md` to GitHub whenever it changes.
+Repo: https://github.com/OjasJogdand/22402221_OjasJogdand_Warehouse
+
+Create a simple Windows-compatible file watcher that waits 2 seconds after changes, then commits and pushes only `PROMPTS.md`. Avoid duplicate commits.
+
+Also, append every prompt I send to `PROMPTS.md` in chronological order without overwriting previous entries.
+
+Check my existing Git setup first, don't overwrite files or include unrelated changes, and test the automation.
+````
