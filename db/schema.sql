@@ -57,8 +57,18 @@ CREATE TABLE IF NOT EXISTS idempotency (
   )
 );
 
+-- The single counter row is updated while holding its row lock until commit.
+-- This makes ledger sequence order equal commit order, so the stream can safely
+-- advance a "last processed sequence" watermark without missing late commits.
+CREATE TABLE IF NOT EXISTS ledger_sequence (
+  id smallint PRIMARY KEY,
+  last_seq bigint NOT NULL DEFAULT 0,
+  CONSTRAINT ledger_sequence_single_row CHECK (id = 1),
+  CONSTRAINT ledger_sequence_nonnegative CHECK (last_seq >= 0)
+);
+
 CREATE TABLE IF NOT EXISTS ledger_entries (
-  seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  seq bigint PRIMARY KEY,
   transaction_id text NOT NULL UNIQUE REFERENCES idempotency (transaction_id),
   operation text NOT NULL,
   status text NOT NULL,
@@ -106,6 +116,20 @@ CREATE TABLE IF NOT EXISTS ledger_entries (
     )
   )
 );
+
+-- Upgrade databases created before sequence allocation was serialized.
+ALTER TABLE ledger_entries ALTER COLUMN seq DROP IDENTITY IF EXISTS;
+
+INSERT INTO ledger_sequence (id, last_seq)
+VALUES (1, 0)
+ON CONFLICT (id) DO NOTHING;
+
+UPDATE ledger_sequence
+SET last_seq = GREATEST(
+  last_seq,
+  COALESCE((SELECT MAX(seq) FROM ledger_entries), 0)
+)
+WHERE id = 1;
 
 CREATE INDEX IF NOT EXISTS ledger_entries_from_bin_seq_idx
   ON ledger_entries (from_bin, seq);

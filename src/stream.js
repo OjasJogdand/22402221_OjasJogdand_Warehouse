@@ -145,10 +145,10 @@ async function pollOnce() {
       rows = result.rows;
 
       for (const entry of rows) {
-        lastSeq = Number(entry.seq);
         if (entry.status === 'APPLIED') {
           publish(formatEvent(entry));
         }
+        lastSeq = Number(entry.seq);
       }
     } while (rows.length === POLL_PAGE_SIZE);
 

@@ -176,15 +176,29 @@ function planOperation(input, rowsByBin) {
 }
 
 async function insertLedgerEntry(client, input, entry) {
+  // This row lock is held until commit, so a higher sequence can never commit
+  // before a lower sequence. The SSE relay relies on that commit-order guarantee.
+  const sequenceResult = await client.query(
+    `UPDATE ledger_sequence
+     SET last_seq = last_seq + 1
+     WHERE id = 1
+     RETURNING last_seq`
+  );
+  if (sequenceResult.rowCount !== 1) {
+    throw new Error('Ledger sequence counter is missing; run npm run db:setup.');
+  }
+  const seq = sequenceResult.rows[0].last_seq;
+
   const result = await client.query(
     `INSERT INTO ledger_entries (
-       transaction_id, operation, status, product_id, batch_id,
+       seq, transaction_id, operation, status, product_id, batch_id,
        from_bin, to_bin, quantity, operator_id, order_id, client_ts,
        error_code, balances_after
      )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
-     RETURNING seq, server_ts`,
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
+     RETURNING server_ts`,
     [
+      seq,
       input.transactionId,
       input.operation,
       entry.status,
@@ -200,7 +214,10 @@ async function insertLedgerEntry(client, input, entry) {
       entry.balancesAfter === null ? null : JSON.stringify(entry.balancesAfter),
     ]
   );
-  return result.rows[0];
+  return {
+    seq,
+    server_ts: result.rows[0].server_ts,
+  };
 }
 
 async function completeIdempotency(client, transactionId, status, body) {
@@ -402,7 +419,6 @@ function mapLedgerRow(row) {
     client_ts: toIso(row.client_ts),
     server_ts: toIso(row.server_ts),
     error_code: row.error_code,
-    balances_after: row.balances_after,
   };
 }
 
@@ -455,7 +471,7 @@ async function getBinTransactions(binId) {
   const result = await db.query(
     `SELECT seq, transaction_id, operation, status, product_id, batch_id,
             from_bin, to_bin, quantity, operator_id, order_id, client_ts,
-            server_ts, error_code, balances_after
+            server_ts, error_code
      FROM ledger_entries
      WHERE from_bin = $1 OR to_bin = $1
      ORDER BY seq ASC`,
