@@ -92,3 +92,27 @@ Description: Approved implementation of the planning files, asked for them to be
 ````text
 I am ready,start the implementation of these files DESIGN.md, ASSUMPTIONS.md, and DECISIONS.md,and also commit these files .One more thing,dont forget to commit the previous prompt and this prompt as well.
 ````
+
+## Prompt 7 — Start backend setup without Docker
+
+Description: Requested the initial Express and local PostgreSQL setup with database tables and constraints, a health-check endpoint, a clean project structure, environment handling, `.env.example`, README and DECISIONS updates, verification, and small commits. Docker is explicitly excluded.
+
+````text
+The planning files are ready. Now let's start implementing the backend.
+
+Use the design and assumptions we created. I'm using Node.js, Express and PostgreSQL. Do not use Docker or Docker Compose. I will run PostgreSQL locally on my machine.
+
+Start with the basic project setup:
+1. Set up the Express server and PostgreSQL connection.
+2. Create the required database tables and constraints.
+3. Add a basic health-check endpoint.
+4. Set up a clean project structure.
+5. Add environment variable handling and a `.env.example`.
+
+Keep the code simple and avoid unnecessary abstractions. Don't implement all the inventory APIs yet.
+
+After making these changes, run the server, verify the database connection and test the health-check endpoint. Fix any issues you find.
+
+Update or create README.md with setup instructions for running everything locally without Docker and DECISIONS.md with any important decisions. Keep committing changes in small meaningful steps.
+At the end,tell me what changes you have made,and test it.
+````
