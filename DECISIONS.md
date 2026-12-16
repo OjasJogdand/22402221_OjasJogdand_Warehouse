@@ -12,22 +12,26 @@ This is a living decision log. The status summary is updated as implementation a
 - Offline conflict handling: stale Picks are rejected, recorded, and permanently replayed as rejections without negative stock or backdating.
 - Read endpoints: unlocked primary-key bin snapshot and sequence-ordered ledger for a bin, including rejected moves where the bin was source or destination.
 - SSE relay: committed successful ledger entries are pushed in sequence order roughly every 250 ms; rejected attempts emit no stock-change events; slow clients are disconnected.
+- Commit-ordered ledger sequence: a lock on the single `ledger_sequence` row is held through commit, so the stream watermark cannot skip a lower sequence that commits late. The schema setup script upgrades databases created with the earlier identity column.
 - Database bootstrap and health check as described in ADR-010 and ADR-011.
-- Fifteen PostgreSQL integration tests pass, covering happy paths, concurrent Picks (including 25 Picks competing for 10 units), concurrent duplicate requests, batch races, failed and opposite-direction Moves, offline retries, validation, unknown bins, and SSE delivery/suppression.
+- Twenty PostgreSQL integration tests pass, covering happy paths, concurrent Picks (including 25 Picks competing for 10 units), concurrent duplicate receives and Picks, same ID with changed fields, batch races, failed and opposite-direction Moves, rollback and retry of a Move to an unknown destination, offline retries, validation, ledger immutability, and SSE delivery/latency/suppression plus delivery of 20 concurrent updates exactly once in sequence order.
+- Short local benchmark with 50 concurrent clients across 50 bins: 2,000 Picks at p95 85.18 ms and about 766 writes/second; 500 two-bin Moves at p95 82.44 ms and about 745 writes/second; 2,000 snapshot reads at p95 14.46 ms and about 5,618 reads/second. This meets the stated p95 targets (<100 ms writes, <50 ms reads) in that run.
 - Git repository, remote on GitHub, and the automatic `PROMPTS.md` commit/push watcher are working.
 
 ## What partly works
 
 - SSE is a best-effort live feed with no replay buffer. A new connection may receive a recently committed event that the poller had not yet processed, and a disconnected client can miss events; clients must apply by `seq` and re-fetch snapshots. This is documented in README.
-- Correctness and concurrency are tested, but the peak-load target of 100-200 transactions/second with p95 latency measurements has not been benchmarked yet.
+- The full-history endpoint (`GET /transactions/{bin}`) is unpaginated and returns every matching row. In the same local benchmark its p95 was about 43 ms at 10 concurrent readers and 82 ms at 25, but about 133 ms at 50 concurrent readers returning roughly 62 ledger rows each. It therefore meets the 100 ms target at moderate read concurrency but not at that extreme saturating read load. The database query itself was under 1 ms; the cost is serializing and transferring the full history. Balance snapshots were omitted from this response to reduce its size.
+- Performance is verified by a short correctness-focused benchmark on one machine and one PostgreSQL instance, not by a long-duration soak or multi-host test. The serialized sequence lock is a single short critical section at commit; its throughput headroom should be re-measured if load grows well beyond the stated target.
 
 ## What I did not do
 
 - No UI, authentication/login, operator verification, hierarchy CRUD, or bin-management endpoints.
 - No pagination or retention policy for ledger history, and no expiry for idempotency records.
 - No durable event queue/replay for SSE and no Redis or message broker.
-- No formal load/latency benchmark or cloud/Kubernetes deployment.
+- No long-duration soak test, multi-host benchmark, or cloud/Kubernetes deployment.
 - No Dockerfile or Compose file; Docker is deliberately excluded.
+- The mandatory final reflective write-up must be written personally by the candidate; it is not generated in the repository.
 
 ## ADR records
 
@@ -73,7 +77,7 @@ This is a living decision log. The status summary is updated as implementation a
 
 ### ADR-006: SSE fed by a 250 ms ledger poller
 
-- **Status:** Accepted
+- **Status:** Accepted; sequence-watermark details amended by ADR-015
 - **Decision:** Provide `GET /stream/inventory` as Server-Sent Events. A background relay polls the ledger every 250 ms for successful entries after its last sequence number and fans each event out through bounded per-client queues. Store exact balances in each ledger row. Disconnect slow clients and rely on snapshot refetch after reconnect.
 - **Alternatives:** WebSockets; PostgreSQL `LISTEN/NOTIFY`; Redis pub/sub; one database poll per connected client; direct notification from the writer while its transaction is still open.
 - **Why:** Updates are one-way and the target is under one second, so SSE is simpler than WebSockets. A 250 ms indexed ledger read easily meets the target and avoids missed-notification behavior when an application process restarts. Reading committed ledger rows does not touch or lock `bin_stock`. Bounded queues ensure a slow monitor cannot delay writers. Redis and a durable outbox are unnecessary infrastructure for this slice.
@@ -108,7 +112,7 @@ This is a living decision log. The status summary is updated as implementation a
 - **Status:** Accepted
 - **Decision:** Keep the complete initial schema in `db/schema.sql`, executed inside a transaction by `scripts/db-setup.js`. Use `IF NOT EXISTS` for tables and indexes, recreate named triggers safely, and seed bins with `ON CONFLICT DO NOTHING`. Require the empty database itself to be created separately with `psql`.
 - **Alternatives:** A migration framework such as `node-pg-migrate`; ORM-generated migrations; executing DDL automatically on every server start; numbering the initial schema as managed migration files.
-- **Why:** There are only four stable tables and a 90-minute time limit. One readable, re-runnable file avoids another dependency and can be inspected in one place. Running it in a transaction prevents a partially created schema on error, and the setup command was verified twice against the same database without duplicate seed rows.
+- **Why:** There are only five small tables and a 90-minute time limit. One readable, re-runnable file avoids another dependency and can be inspected in one place. Running it in a transaction prevents a partially created schema on error, and the setup command was verified twice against the same database without duplicate seed rows. It also upgrades a database from the earlier identity-based ledger sequence by dropping the identity and setting the counter to at least `MAX(seq)`.
 - **Revisit if:** Schema changes must be applied incrementally to databases that already hold data. At that point introduce ordered, versioned migrations and stop editing the historical schema in place.
 
 ### ADR-011: Load `.env` locally and fail fast on unusable configuration
@@ -143,8 +147,17 @@ This is a living decision log. The status summary is updated as implementation a
 - **Why:** Deterministic replay is an explicit requirement, so the acknowledgment cannot depend on later stock changes. Separating stored business rejections (`409`) from malformed requests (`422`) makes retries predictable and keeps ledger history meaningful. Self-describing GET responses are easier to consume and document.
 - **Revisit if:** An external API specification requires different status codes or envelopes; the stored response mechanism can accommodate it, but existing stored records would need compatibility handling.
 
+### ADR-015: Serialize ledger sequence allocation through commit
+
+- **Status:** Accepted
+- **Decision:** Replace the identity-generated ledger sequence with a single-row `ledger_sequence` counter. Within the write transaction, after stock rows are locked and updated, increment the counter row with an `UPDATE ... RETURNING` and use that value as `ledger_entries.seq`. The counter row lock is held until commit or rollback. `db:setup` creates the counter, upgrades an old identity column with `DROP IDENTITY IF EXISTS`, and initializes the counter to at least `MAX(seq)`.
+- **Alternatives:** Keep the identity sequence and poll with a lookback window and deduplication; use PostgreSQL `LISTEN/NOTIFY` or Redis pub/sub; mark rows published in a separate outbox; coordinate SSE clients without a sequence watermark.
+- **Why:** PostgreSQL identity values are allocated before commit, so concurrent transactions can allocate sequence 5 and 6, let 6 commit first, and commit 5 later. A poller that advances past 6 would never see 5, silently dropping a stock-change event. A lock held through commit makes a higher sequence impossible to commit before a lower one, so `seq > last_processed` is a safe watermark and event order equals commit order. A lookback window is probabilistic rather than guaranteed. The counter lock is taken last, after bin locks, so it cannot create a lock cycle. Benchmarking with 50 concurrent clients stayed within the p95 targets.
+- **Revisit if:** The serialized counter becomes a throughput bottleneck at higher scale. Then move to transactional `LISTEN/NOTIFY`, a commit-ordered outbox, or another change-feed mechanism with an explicit ordering argument.
+
 ## Where the AI was wrong and how I caught it
 
+- **The SSE watermark could skip late-committing lower sequence numbers.** The original AI-written design used an identity-generated ledger `seq` and advanced the poller past the highest sequence it had seen. During the final review I found the concurrency flaw: sequence values are allocated before commit, so a transaction with sequence 6 could commit and be processed before a transaction with sequence 5; when 5 committed later, the `seq > 6` query would never return it and its stock-change event would be lost. The original SSE concurrency test only exercised sequential mutations, so it did not expose this. I added the `ledger_sequence` row lock (ADR-015), an upgrade path for existing databases, and a test that performs 20 concurrent receives across different bins and requires all 20 events to arrive exactly once in sequence order. I also moved the stream watermark advance after publication so a formatting/publish failure cannot skip a row.
 - **New SSE connection received an older committed event.** The first AI-written SSE test assumed that opening the stream and then mutating stock would make the mutation's event the first event received. The test failed with event ID `33` instead of `35`: the 250 ms poller had not yet processed the setup Receive committed just before the connection, so it delivered that committed event to the new client. This is acceptable at-least-recent delivery because events are ordered by ledger `seq` and clients can refetch snapshots. I changed the test to open the stream before generating events, documented the behavior, and kept strict event-ID assertions.
 - **Blank database error messages.** The first AI-written startup error handler printed `err.message`. When tested against a closed local port, it produced `Unable to connect to PostgreSQL:` with no reason. The `pg` driver wraps connection refusal in an `AggregateError` whose own message is empty and whose useful messages are in `err.errors`. I added `src/errors.js` (`describeError`) and used it in server startup, the health handler, and `db:setup`; retesting showed `connect ECONNREFUSED ::1:...; connect ECONNREFUSED 127.0.0.1:...`. This was caught by deliberately testing a failed database connection rather than testing only the happy path.
 - **Planning assumption changed by the user.** The initial planning documents assumed Docker Compose, but the user explicitly required a locally installed PostgreSQL without Docker before implementation. This was a requirement change rather than a technical defect and is recorded in ADR-009.

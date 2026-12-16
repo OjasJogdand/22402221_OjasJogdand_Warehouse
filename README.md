@@ -97,7 +97,7 @@ PGPASSWORD=your_local_postgres_password
 npm run db:setup
 ```
 
-This runs `db/schema.sql` inside a transaction and is safe to run again. It creates the four tables, constraints, indexes, and append-only ledger triggers, and seeds bins `A-12` and `B-05` with empty stock rows. It does not create the database itself.
+This runs `db/schema.sql` inside a transaction and is safe to run again. It creates the five tables, constraints, indexes, and append-only ledger triggers, and seeds bins `A-12` and `B-05` with empty stock rows. Re-running it also upgrades databases created before ledger sequence allocation was serialized. It does not create the database itself.
 
 ### 5. Start the API
 
@@ -131,6 +131,14 @@ Expected response (`200 OK`):
 ```
 
 `GET /health` executes `SELECT 1`. If PostgreSQL later becomes unavailable, it returns `503` with `"status": "unavailable"` and `"database": "disconnected"`.
+
+## Database tables
+
+- **`bins`** — bin ID plus Plant/Warehouse/Zone metadata.
+- **`bin_stock`** — current quantity, Product + Batch identity, and version for every bin, including empty bins. Constraints prevent negative quantity and inconsistent batch identity.
+- **`idempotency`** — transaction ID, request fingerprint, and stored final response for duplicate-request handling.
+- **`ledger_sequence`** — a single counter row locked while a ledger entry is inserted. The lock is held until commit, so ledger sequence order equals commit order and the stream cannot skip a late commit.
+- **`ledger_entries`** — append-only transaction history with indexes for bin lookups and the live stream. A trigger blocks updates, deletes, and truncation.
 
 ## API reference
 
@@ -280,11 +288,11 @@ Returns the complete ledger involving the bin as source or destination, oldest f
 Invoke-RestMethod http://localhost:3000/transactions/A-12
 ```
 
-The response is `{ "bin_id": "A-12", "transactions": [...] }`. Each entry has `seq`, `transaction_id`, `operation`, `status`, `product_id`, `batch_id`, `from_bin`, `to_bin`, `quantity`, `operator_id`, `order_id`, `client_ts`, `server_ts`, `error_code`, and `balances_after` (`null` for rejections).
+The response is `{ "bin_id": "A-12", "transactions": [...] }`. Each entry has `seq`, `transaction_id`, `operation`, `status`, `product_id`, `batch_id`, `from_bin`, `to_bin`, `quantity`, `operator_id`, `order_id`, `client_ts`, `server_ts`, and `error_code` (`null` for successful transactions). Per-transaction balance snapshots remain stored in the ledger for transaction responses and SSE, but are omitted from this history response to keep it compact.
 
 ### `GET /stream/inventory`
 
-Opens a Server-Sent Events stream. The relay polls the committed ledger every 250 ms and emits only `APPLIED` transactions, in sequence order. Rejected attempts do not emit stock-change events.
+Opens a Server-Sent Events stream. The relay polls the committed ledger every 250 ms and emits only `APPLIED` transactions, in sequence order. Ledger sequence allocation is serialized through commit, so events cannot be skipped because a lower sequence commits late. Rejected attempts do not emit stock-change events.
 
 ```powershell
 curl.exe -N http://localhost:3000/stream/inventory
@@ -335,18 +343,20 @@ Run the development server:
 npm start
 ```
 
-The test suite covers:
+The suite has 20 passing tests and covers:
 
-- Receive, Pick, snapshot, and ledger happy paths
-- Sequential and concurrent duplicate transaction IDs
+- Health check, Receive, Pick, snapshot, and ledger happy paths
+- Sequential and concurrent duplicate transaction IDs, including concurrent duplicate Picks
 - Same transaction ID with changed business fields
 - Simultaneous Picks 8 + 5 from 10, and 25 simultaneous single-unit Picks competing for 10 units
 - Offline stale Pick rejection and permanent replay
 - Batch isolation and reusing an emptied bin
 - Concurrent different batches racing into one empty bin
-- Successful Moves, failed Moves leaving both bins unchanged, and opposite-direction concurrent Moves
-- Validation and unknown-bin cases
-- SSE event delivery and suppression of rejected attempts
+- Successful Moves, failed Moves leaving both bins unchanged, a Move to an unknown destination rolling back its claim, and opposite-direction concurrent Moves
+- Validation, unknown-bin, and database-level ledger immutability checks
+- SSE event delivery, latency, rejected-event suppression, and delivery of every concurrent update exactly once in sequence order
+
+A local benchmark with 50 concurrent clients on one machine produced write p95 under 100 ms, snapshot-read p95 under 50 ms, and throughput above the 100–200 writes/second target. See `DECISIONS.md` for the recorded figures.
 
 ## Scripts
 
@@ -360,7 +370,7 @@ The test suite covers:
 ## Known limitations
 
 - No UI, authentication, operator verification, or hierarchy CRUD; these are outside the brief.
-- No pagination on transaction history and no retention/expiry for idempotency records.
+- No pagination on transaction history and no retention/expiry for idempotency records. Full histories stay under the 100 ms target at moderate read concurrency, but very large histories returned to many concurrent readers can exceed it.
 - SSE has no replay buffer; reconnect and re-fetch snapshots.
-- A formal 100–200 transactions/second latency benchmark has not been run; correctness and concurrency are tested.
+- The recorded latency benchmark is a short single-machine run, not a long-duration soak or multi-host test.
 - `.env` is not created by the repository; set your local PostgreSQL password before running.

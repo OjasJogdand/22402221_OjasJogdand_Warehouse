@@ -50,7 +50,7 @@ The brief intentionally leaves several details open. These are the assumptions u
 
 20. **SSE is best-effort.** Events are pushed after commit, normally within 250 ms plus network time. A disconnected client may miss events; it must fetch current snapshots after reconnecting. SSE is not an audit log or guaranteed-delivery queue. No UI is built, so browser-specific UI behavior is not assumed.
 
-21. **Each API process may run a relay.** The stream relay polls the shared ledger, so running more than one API process does not require Redis. Each process broadcasts to its own SSE clients. The delivered event stream is ordered by ledger sequence and may skip sequence numbers belonging to rejected transactions or rolled-back inserts.
+21. **Each API process may run a relay.** The stream relay polls the shared ledger, so running more than one API process does not require Redis. Each process broadcasts to its own SSE clients. Ledger sequence numbers are allocated from a single counter row whose lock is held through commit, so sequence order equals commit order. Sequence numbers consumed by rejected transactions are skipped by the stream, while rolled-back transactions also roll back their sequence increment.
 
 22. **Authentication is out of scope.** As stated in the brief, there is no login. `operator_id` is recorded as supplied; the service does not verify identity or permissions.
 

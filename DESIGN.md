@@ -17,7 +17,8 @@ The service is split into four small responsibilities: HTTP routes and validatio
 - **`bins`:** `bin_id` primary key plus `plant_id`, `warehouse_id`, and `zone_id`. Bins are seeded reference data; there is no create-bin endpoint. Bin codes are globally unique because the API addresses bins by code alone.
 - **`bin_stock`:** one row per bin, including empty bins. Contains nullable `product_id` and `batch_id`, `quantity`, `version`, and `updated_at`. Constraints enforce `quantity >= 0`; a zero balance has no identity; a positive balance has both identity fields. The row is the lock target for that bin.
 - **`idempotency`:** keyed by `transaction_id`, storing the semantic request fingerprint, final HTTP status, exact response body, and completion time. The row is claimed inside the write transaction and finalized before commit, so provisional values are never visible. This operational table is separate from the audit ledger.
-- **`ledger_entries`:** append-only history with a sequence number, unique `transaction_id`, operation, status (`APPLIED` or `REJECTED`), product, batch, source bin, destination bin, quantity, operator, order, client and server timestamps, error code, and `balances_after`. The last field is a JSON snapshot of affected bins immediately after a successful transaction. There are indexes on source bin and destination bin; the sequence primary key supports streaming. A trigger rejects updates and deletes.
+- **`ledger_sequence`:** a single counter row. Inserting a ledger entry increments it while holding its row lock until commit, so a higher sequence can never commit before a lower sequence. This makes sequence order equal commit order for the SSE watermark and audit ordering.
+- **`ledger_entries`:** append-only history with a sequence number, unique `transaction_id`, operation, status (`APPLIED` or `REJECTED`), product, batch, source bin, destination bin, quantity, operator, order, client and server timestamps, error code, and `balances_after`. The last field is a JSON snapshot of affected bins immediately after a successful transaction. There are indexes on source bin and destination bin; the sequence primary key supports streaming. Triggers reject updates, deletes, and truncation.
 
 The ledger is inserted once and never changed. `bin_stock` and the ledger are always updated in the same transaction.
 
@@ -45,8 +46,8 @@ Every mutation runs inside one `READ COMMITTED` transaction:
 3. If the ID is already committed, compare fingerprints. A match replays the stored outcome; a mismatch returns `409` and changes nothing.
 4. If this request owns the ID, lock affected `bin_stock` rows in sorted `bin_id` order with `SELECT ... FOR UPDATE`. Roll back if a bin is unknown.
 5. Apply the operation's rules to the locked rows and increment `version` for each successful change.
-6. Insert one ledger row: `APPLIED` with `balances_after`, or `REJECTED` with an error code and no snapshot.
-7. Finalize the idempotency row with the status and response, then commit. Any failure rolls back everything, including the claim.
+6. Lock the single `ledger_sequence` row, increment it, and insert one ledger row using that sequence: `APPLIED` with `balances_after`, or `REJECTED` with an error code and no snapshot. The counter lock is held until commit.
+7. Finalize the idempotency row with the status and response, then commit. Any failure rolls back everything, including the claim and sequence increment.
 
 Sorted locking prevents deadlocks between opposite-direction Moves. Database constraints are a final backstop.
 
@@ -65,6 +66,6 @@ If an infrastructure failure rolls back the transaction, no idempotency row comm
 
 ## 8. Real-time updates and read performance
 
-The SSE relay polls committed ledger entries every 250 ms for successful rows after its last sequence number. It reads only the ledger index and never touches `bin_stock`, so it cannot lock pickers. Events use the stored `balances_after` snapshot, so later transactions do not change an earlier event's meaning. Each client has a bounded queue; a slow client is disconnected and can reconnect and refetch snapshots. Heartbeats keep idle streams open. SSE is best-effort, not a durable event history.
+The SSE relay polls committed ledger entries every 250 ms for rows after its last sequence number, publishing successful rows and advancing past rejected ones. It reads only the ledger index and never touches `bin_stock`, so it cannot lock pickers. Because sequence allocation is serialized through commit, no lower sequence can appear after a higher one has been processed, so the watermark cannot skip a late commit. Events use the stored `balances_after` snapshot, so later transactions do not change an earlier event's meaning. Each client has a bounded queue; a slow client is disconnected and can reconnect and refetch snapshots. Heartbeats keep idle streams open. SSE is best-effort, not a durable event history.
 
-Current stock is a primary-key lookup under PostgreSQL MVCC, so readers do not block writers. Ledger lookups use bin indexes. The 250 ms poll normally pushes updates well within one second without Redis or notification infrastructure. The stated 100-200 writes per second are realistic with short, indexed transactions touching one or two rows; correctness is never traded for lower latency.
+Current stock is a primary-key lookup under PostgreSQL MVCC, so readers do not block writers. Ledger lookups use bin indexes. The 250 ms poll normally pushes updates well within one second without Redis or notification infrastructure. Short, indexed transactions touching one or two rows met the target in local testing at 50 concurrent clients; the serialized sequence step is a short, last lock before commit, taken after bin locks so it cannot create a lock cycle. Correctness is never traded for lower latency.
