@@ -96,6 +96,20 @@ async function countRows(table) {
   return result.rows[0].count;
 }
 
+async function addBins(binIds) {
+  await db.query(
+    `INSERT INTO bins (bin_id, plant_id, warehouse_id, zone_id)
+     SELECT bin_id, 'PLANT-01', 'WH-01', 'ZONE-T'
+     FROM unnest($1::text[]) AS new_bins(bin_id)`,
+    [binIds]
+  );
+  await db.query(
+    `INSERT INTO bin_stock (bin_id)
+     SELECT bin_id FROM unnest($1::text[]) AS new_bins(bin_id)`,
+    [binIds]
+  );
+}
+
 function waitForRead(reader, timeoutMs) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Timed out waiting for SSE data.')), timeoutMs);
@@ -191,6 +205,13 @@ beforeEach(async () => {
   await resetDatabase();
 });
 
+test('health endpoint reports database connectivity', async () => {
+  const response = await get('/health');
+  assert.equal(response.status, 200);
+  assert.equal(response.body.status, 'ok');
+  assert.equal(response.body.database, 'connected');
+});
+
 test('receive, pick, snapshot, and ledger happy path', async () => {
   const received = await post('/inventory/receive', receiveBody({ quantity: 100 }));
   assert.equal(received.status, 200);
@@ -279,6 +300,29 @@ test('concurrent duplicates apply once and all receive the same acknowledgment',
   assert.equal(snapshot.body.quantity, 5);
   assert.equal(await countRows('ledger_entries'), 1);
   assert.equal(await countRows('idempotency'), 1);
+});
+
+test('concurrent duplicate picks deduct stock once and return one acknowledgment', async () => {
+  assert.equal(
+    (await post('/inventory/receive', receiveBody({ quantity: 10 }))).status,
+    200
+  );
+
+  const body = pickBody({ quantity: 3, order_id: 'SO-10050' });
+  const results = await Promise.all(
+    Array.from({ length: 5 }, () => post('/inventory/pick', body))
+  );
+
+  for (const result of results) {
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, results[0].body);
+  }
+
+  const snapshot = await get('/inventory/A-12');
+  assert.equal(snapshot.body.quantity, 7);
+  const history = await get('/transactions/A-12');
+  assert.equal(history.body.transactions.length, 2);
+  assert.equal(await countRows('idempotency'), 2);
 });
 
 test('concurrent picks 8 and 5 from 10 allow exactly one success', async () => {
@@ -514,6 +558,32 @@ test('failed moves leave both source and destination unchanged', async () => {
   assert.equal(destination.body.batch_id, 'BATCH-009');
 });
 
+test('a move to an unknown destination rolls back the claim and can be retried', async () => {
+  assert.equal(
+    (await post('/inventory/receive', receiveBody({ quantity: 10 }))).status,
+    200
+  );
+
+  const body = moveBody({ to_bin: 'C-99', quantity: 4 });
+  const failed = await post('/inventory/move', body);
+  assert.equal(failed.status, 404);
+  assert.equal(failed.body.error, 'bin_not_found');
+
+  assert.equal((await get('/inventory/A-12')).body.quantity, 10);
+  assert.equal((await get('/inventory/B-05')).body.quantity, 0);
+  assert.equal(await countRows('idempotency'), 1);
+  assert.equal(await countRows('ledger_entries'), 1);
+  assert.equal((await get('/transactions/A-12')).body.transactions.length, 1);
+
+  await addBins(['C-99']);
+  const retried = await post('/inventory/move', body);
+  assert.equal(retried.status, 200);
+  assert.equal((await get('/inventory/A-12')).body.quantity, 6);
+  assert.equal((await get('/inventory/C-99')).body.quantity, 4);
+  assert.equal(await countRows('idempotency'), 2);
+  assert.equal(await countRows('ledger_entries'), 2);
+});
+
 test('opposite-direction moves run concurrently without deadlock or partial updates', async () => {
   assert.equal((await post('/inventory/receive', receiveBody({ quantity: 10 }))).status, 200);
   assert.equal(
@@ -567,6 +637,24 @@ test('validation errors do not consume transaction ids or create ledger entries'
   assert.equal(await countRows('idempotency'), 0);
 });
 
+test('ledger rejects updates, deletes, and truncation at the database level', async () => {
+  const received = await post('/inventory/receive', receiveBody({ quantity: 5 }));
+  assert.equal(received.status, 200);
+
+  await assert.rejects(
+    db.query('UPDATE ledger_entries SET quantity = 99 WHERE seq = $1', [received.body.seq]),
+    /append-only/
+  );
+  await assert.rejects(
+    db.query('DELETE FROM ledger_entries WHERE seq = $1', [received.body.seq]),
+    /append-only/
+  );
+  await assert.rejects(db.query('TRUNCATE TABLE ledger_entries'), /append-only/);
+
+  assert.equal((await get('/inventory/A-12')).body.quantity, 5);
+  assert.equal(await countRows('ledger_entries'), 1);
+});
+
 test('unknown bins return 404 without creating a transaction', async () => {
   const known = await post('/inventory/receive', receiveBody());
   assert.equal(known.status, 200);
@@ -611,6 +699,54 @@ test('SSE publishes committed stock changes and skips rejected attempts', async 
     assert.equal(data.operation, 'RECEIVE');
     assert.equal(data.balances_after['A-12'].quantity, 12);
     assert.ok(elapsed < 1000, `SSE update took ${elapsed} ms, expected under 1000 ms`);
+  } finally {
+    await sse.close();
+  }
+});
+
+test('SSE delivers every concurrent update exactly once in sequence order', async () => {
+  const binIds = Array.from(
+    { length: 20 },
+    (_, index) => `T-${String(index + 1).padStart(2, '0')}`
+  );
+  await addBins(binIds);
+
+  const sse = await openSse(`${baseUrl}/stream/inventory`);
+  try {
+    const results = await Promise.all(
+      binIds.map((binId, index) =>
+        post(
+          '/inventory/receive',
+          receiveBody({ bin: binId, quantity: index + 1, transaction_id: nextId('SSE') })
+        )
+      )
+    );
+    for (const result of results) {
+      assert.equal(result.status, 200);
+    }
+    const allCommittedAt = Date.now();
+
+    const events = [];
+    for (let index = 0; index < binIds.length; index += 1) {
+      events.push(await sse.nextEvent(3000));
+    }
+    const receivedAllAt = Date.now();
+
+    const eventIds = events.map((event) => Number(event.id));
+    const expectedIds = results.map((result) => result.body.seq).sort((a, b) => a - b);
+    assert.deepEqual(eventIds, expectedIds);
+    assert.equal(new Set(eventIds).size, binIds.length);
+
+    for (const event of events) {
+      const data = JSON.parse(event.data);
+      assert.equal(event.event, 'inventory.updated');
+      assert.equal(Number(event.id), data.seq);
+    }
+
+    assert.ok(
+      receivedAllAt - allCommittedAt < 1000,
+      `Concurrent SSE updates took ${receivedAllAt - allCommittedAt} ms after the last commit.`
+    );
   } finally {
     await sse.close();
   }
