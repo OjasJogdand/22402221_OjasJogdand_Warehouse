@@ -133,3 +133,11 @@ Use the existing design and PostgreSQL setup. Keep the code simple.
 Test all important cases, especially concurrent picks, duplicate requests and failed moves. Fix issues, update README.md and DECISIONS.md, and commit your changes.
 Finally, tell me what works, what is incomplete, and how to test everything.
 ````
+
+## Prompt 9 — Final assessment-focused review
+
+Description: Requested a final review against the original brief, checking every mandatory requirement, fixing bugs or missing functionality with emphasis on concurrency, idempotency, atomic moves, offline retries, and SSE, without extra features, and updating DECISIONS.md with final status.
+
+````text
+Do a final assessment-focused review of the entire project against the original problem statement. Check every mandatory requirement, and fix any bugs or missing functionality. Pay special attention to concurrent picks, duplicate transaction IDs, atomic moves, offline retries and SSE updates. Don't add unnecessary features or UI. Update DECISIONS.md with what works, what partly works and what is not implemented. Give me a final checklist of requirements and results.
+````
