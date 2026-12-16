@@ -1,0 +1,17 @@
+My Understanding of the Problem and Implementation
+
+When I first read the problem statement, I was honestly blank and wasn't sure how to approach it. I then gave the document to OpenCode to help me understand the requirements.
+As I understood it, we basically had to build a warehouse management system backend where operators can receive, pick, view and transfer inventory from one bin to another.
+I understood that we needed to handle concurrent updates using database locks or other safe update mechanisms. For example, if two operators try to pick more items than the available stock, only one operation should succeed. We also had to consider edge cases like duplicate requests, unreliable network connections, and situations where a database operation gets committed but the response doesn't reach the user.
+
+Design choices:
+
+I used Node.js, Express and PostgreSQL. PostgreSQL seemed suitable because it supports transactions and locking, which are important when multiple operators update inventory at the same time. I also used transaction IDs to avoid processing duplicate requests and database transactions to make inventory transfers atomic.
+
+How I used AI:
+
+I used OpenCode quite a lot during this assessment. Initially, I used it to understand the problem statement and prepare a plan. It also helped with the project structure, implementation and identifying test cases. I reviewed its changes and used testing to check whether the implementation behaved as expected.
+
+Trade-offs and limitations:
+
+Due to the limited time, I focused mainly on the backend and core inventory operations. I also couldn't perform a proper performance benchmark for the expected transaction rate.I performed all the essential things that are required in the assignment.
