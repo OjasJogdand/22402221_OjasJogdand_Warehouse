@@ -1,0 +1,20 @@
+{
+  "name": "warehouse-material-flow",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Warehouse material flow engine with idempotent, concurrency-safe inventory movements",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "db:setup": "node scripts/db-setup.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.3",
+    "express": "^5.1.0",
+    "pg": "^8.16.3"
+  }
+}
