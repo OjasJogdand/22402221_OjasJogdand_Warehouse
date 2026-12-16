@@ -64,3 +64,31 @@ Also, append every prompt I send to `PROMPTS.md` in chronological order without 
 
 Check my existing Git setup first, don't overwrite files or include unrelated changes, and test the automation.
 ````
+
+## Prompt 5 — Plan the design documents before implementation
+
+Description: Requested `DESIGN.md`, `ASSUMPTIONS.md`, and an initial `DECISIONS.md` for a Node.js, Express, and PostgreSQL implementation, with emphasis on correctness under concurrency, preservation of the prompt automation, and committing the planning files before application code.
+
+````text
+Before writing any application code, study the complete warehouse assessment brief and plan the system.
+
+I'm planning to use Node.js, Express and PostgreSQL.
+
+1. Create `DESIGN.md` (around 1–2 pages) explaining the architecture, database tables, API design, concurrency handling, idempotency, offline retries and real-time updates.
+2. Create `ASSUMPTIONS.md` listing the assumptions you're making where the brief is unclear.
+3. Initialize `DECISIONS.md` with the required sections: What works / What partly works / What I did not do, ADR records, and Where the AI was wrong and how I caught it.
+
+Pay special attention to preventing negative inventory, handling duplicate transaction IDs even when requests arrive concurrently, keeping moves atomic, and preventing different batches from mixing in one bin.
+
+Don't write any application code yet. Don't overcomplicate the design; prioritize correctness and what can realistically be implemented in 90 minutes.
+
+Check the existing repository first, preserve my PROMPTS.md automation, and commit the planning files before starting implementation. Show me the files and explain the important design decisions before proceeding.
+````
+
+## Prompt 6 — Implement and commit the planning files
+
+Description: Approved implementation of the planning files, asked for them to be committed, and requested that both the previous prompt and this prompt be committed as well.
+
+````text
+I am ready,start the implementation of these files DESIGN.md, ASSUMPTIONS.md, and DECISIONS.md,and also commit these files .One more thing,dont forget to commit the previous prompt and this prompt as well.
+````
