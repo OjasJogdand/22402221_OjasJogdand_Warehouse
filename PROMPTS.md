@@ -116,3 +116,20 @@ After making these changes, run the server, verify the database connection and t
 Update or create README.md with setup instructions for running everything locally without Docker and DECISIONS.md with any important decisions. Keep committing changes in small meaningful steps.
 At the end,tell me what changes you have made,and test it.
 ````
+
+## Prompt 8 — Implement all remaining inventory APIs and SSE
+
+Description: Requested implementation of all remaining required inventory APIs (Receive, Pick, Move, bin snapshot, bin transactions, and SSE stream), including concurrency, idempotency, batch compatibility, atomic moves, validation, offline retry handling, testing, documentation, and commits.
+
+````text
+Now implement all the remaining required APIs from the assessment:
+
+- POST `/inventory/receive`, `/inventory/pick`, `/inventory/move`
+- GET `/inventory/{bin}`, `/transactions/{bin}`
+- GET `/stream/inventory` using SSE.
+
+Implement the complete  logic, including safe concurrent updates, idempotency using transaction_id, batch compatibility, atomic moves and inventory validation. Handle the offline retry scenario as described in the brief.
+Use the existing design and PostgreSQL setup. Keep the code simple. 
+Test all important cases, especially concurrent picks, duplicate requests and failed moves. Fix issues, update README.md and DECISIONS.md, and commit your changes.
+Finally, tell me what works, what is incomplete, and how to test everything.
+````
